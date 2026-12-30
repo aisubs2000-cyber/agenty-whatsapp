@@ -1,0 +1,51 @@
+name: Agenty receive-only verification
+on:
+  push:
+    branches: [agenty-staging]
+    paths: ['.github/workflows/agenty-receive.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: https://ci.example.supabase.co
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-dummy-anon-key
+      META_APP_SECRET: ci-dummy-meta-secret
+      ENCRYPTION_KEY: '0000000000000000000000000000000000000000000000000000000000000000'
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify both reviewed archives
+        run: |
+          echo 'f53e31967b642339db1dd4ee3b5a83cdb95fe1b0cd52164b7a89825cd0d10d88  agenty-staging.tar.gz' | sha256sum -c -
+          echo '66f3dd1b4dd13b62b9784573ad1486400bff884932352c9dd32b7811ef3c6a0b  agenty-receive-only.tar.gz' | sha256sum -c -
+          tar xzf agenty-staging.tar.gz
+          tar xzf agenty-receive-only.tar.gz
+          mv staging "$RUNNER_TEMP/receipt-tests"
+          cmp src/lib/ai/agenty.ts "$RUNNER_TEMP/receipt-tests/supabase/functions/agenty-inbound/booking.ts"
+      - name: Verify temporary PostgreSQL permissions and deduplication
+        id: pg
+        run: bash "$RUNNER_TEMP/receipt-tests/tests/db.sh"
+      - name: Install dependencies without lifecycle scripts
+        if: "!cancelled() && steps.pg.outcome != 'skipped'"
+        id: deps
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Run 35 offline checks and three receive-only route tests
+        if: "!cancelled() && steps.deps.outcome == 'success'"
+        run: |
+          node --test agenty-*.mjs
+          for name in config webhook; do
+            cat "$RUNNER_TEMP/receipt-tests/tests/$name.assertions" >> "src/app/api/whatsapp/$name/route.test.ts"
+          done
+          npm test -- src/app/api/whatsapp/config/route.test.ts src/app/api/whatsapp/webhook/route.test.ts -t 'Agenty receive-only'
+      - run: npm run typecheck
+        if: "!cancelled() && steps.deps.outcome == 'success'"
+      - run: npm run build
+        if: "!cancelled() && steps.deps.outcome == 'success'"
