@@ -25,12 +25,12 @@ jobs:
       - name: Verify both reviewed archives
         run: |
           echo 'f53e31967b642339db1dd4ee3b5a83cdb95fe1b0cd52164b7a89825cd0d10d88  agenty-staging.tar.gz' | sha256sum -c -
-          echo '3bd2cfe30f3c9474518c4acdf8323db1612fd5260c6ab36366ea1a5af2765eea  agenty-approval-review.tar.gz' | sha256sum -c -
+          echo '6a80ac1595ea600cbe83d280e4f90a6977041f4ce40952bdc2ce98ba9bdb15aa  agenty-number-webhook.tar.gz' | sha256sum -c -
           tar xzf agenty-staging.tar.gz
-          tar xzf agenty-approval-review.tar.gz
+          tar xzf agenty-number-webhook.tar.gz
           mv staging "$RUNNER_TEMP/receipt-tests"
           cmp src/lib/ai/agenty.ts "$RUNNER_TEMP/receipt-tests/supabase/functions/agenty-inbound/booking.ts"
-      - name: Check one-use owner claims, duplicate delivery and RLS
+      - name: Check marketing opt-outs, owner claims and RLS
         id: pg
         run: bash "$RUNNER_TEMP/receipt-tests/tests/db.sh"
       - name: Install dependencies without lifecycle scripts
