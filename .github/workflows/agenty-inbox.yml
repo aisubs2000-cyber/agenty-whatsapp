@@ -56,7 +56,7 @@ jobs:
       - name: Run 41 offline checks and targeted route and owner tests
         if: "!cancelled() && steps.deps.outcome == 'success'"
         run: |
-          node --test agenty-*.mjs
+          node --test agenty-check.mjs agenty-inbox-check.mjs agenty-calendar.mjs agenty-services.mjs
           for name in config webhook; do
             cat "$RUNNER_TEMP/receipt-tests/tests/$name.assertions" >> "src/app/api/whatsapp/$name/route.test.ts"
           done
@@ -65,3 +65,4 @@ jobs:
         if: "!cancelled() && steps.deps.outcome == 'success'"
       - run: npm run build
         if: "!cancelled() && steps.deps.outcome == 'success'"
+
