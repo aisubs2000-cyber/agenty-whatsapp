@@ -1,3 +1,4 @@
+import { publicAnswer, type Service } from "./agenty-knowledge.ts";
 // Server-only dependency injection. No default provider, network client, schedule or secret.
 import {
   type Provider,
@@ -42,10 +43,23 @@ export interface Receiver {
     accept: (event: Verified) => Promise<boolean>,
   ): Promise<Response>;
 }
-export function ycloudCandidate(cfg: Provider, clock = Date.now): Receiver {
+export function ycloudCandidate(
+  cfg: Provider & { onboardedAtMs: number },
+  clock = Date.now,
+): Receiver {
   return {
     source: "ycloud",
-    verify: (req, save) => ycloud(req, cfg, save, clock()),
+    verify: (req, save) =>
+      ycloud(req, cfg, (event) => {
+        if (event.kind === "status" || event.kind === "echo") {
+          return save(event);
+        }
+        // Trusted route metadata only. Preserve STOP and takeover even when time is unknown.
+        const ok = Number.isSafeInteger(cfg.onboardedAtMs) &&
+          cfg.onboardedAtMs > 0 &&
+          event.customerAt && Date.parse(event.customerAt) > cfg.onboardedAtMs;
+        return save(ok ? event : { ...event, customerAt: undefined });
+      }, clock()),
   };
 }
 export function callback(
@@ -99,7 +113,7 @@ export interface OpenAIAdapter {
     ctx: Context,
     input: string,
   ): Promise<
-    { kind: "answer"; topic: "whatsapp" | "workshops" | "consultation" } | {
+    { kind: "answer"; topic: Service } | {
       kind: "booking";
     } | { kind: "handoff" }
   >;
@@ -210,16 +224,9 @@ export async function runOne(w: Worker, phase: "draft" | "dispatch") {
           "I can’t verify a reservation yet. A team member can help with your free 30-minute consultation.";}
     } else {
       // No free-form AI output reaches a sender. Only the calendar can supply confirmation.
-      if (answer.topic === "whatsapp") {
-        response =
-          "Agenty can help answer WhatsApp questions using approved information and pass complex requests to staff.";
-      } else if (answer.topic === "workshops") {
-        response =
-          "Agenty offers practical AI workshops for teams using examples from their work.";
-      } else if (answer.topic === "consultation") {
-        response =
-          "The first consultation is free and lasts 30 minutes via Google Meet.";
-      } else return finish("handoff");
+      const approved = publicAnswer(answer.topic);
+      if (!approved) return finish("handoff");
+      response = approved;
     }
   } catch {
     return finish("retry");
