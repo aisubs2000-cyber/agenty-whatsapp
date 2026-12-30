@@ -1,0 +1,17 @@
+name: Agenty wired mock verification
+on:
+  push:
+    branches: [agenty-staging]
+    paths: ['.github/workflows/agenty-wired.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify transport and wired mock cutoffs
+        run: bash supabase/ci/wired-check.sh
