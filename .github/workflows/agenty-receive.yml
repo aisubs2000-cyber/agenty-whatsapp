@@ -25,9 +25,9 @@ jobs:
       - name: Verify both reviewed archives
         run: |
           echo 'f53e31967b642339db1dd4ee3b5a83cdb95fe1b0cd52164b7a89825cd0d10d88  agenty-staging.tar.gz' | sha256sum -c -
-          echo '1893033b37f00d05c9b9b341a63764b5da349a8a494ce9a8e3c775e9bf81243e  agenty-host-review.tar.gz' | sha256sum -c -
+          echo '3bd2cfe30f3c9474518c4acdf8323db1612fd5260c6ab36366ea1a5af2765eea  agenty-approval-review.tar.gz' | sha256sum -c -
           tar xzf agenty-staging.tar.gz
-          tar xzf agenty-host-review.tar.gz
+          tar xzf agenty-approval-review.tar.gz
           mv staging "$RUNNER_TEMP/receipt-tests"
           cmp src/lib/ai/agenty.ts "$RUNNER_TEMP/receipt-tests/supabase/functions/agenty-inbound/booking.ts"
       - name: Check one-use owner claims, duplicate delivery and RLS
@@ -37,15 +37,39 @@ jobs:
         if: "!cancelled() && steps.pg.outcome != 'skipped'"
         id: deps
         run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Run 35 offline checks and three receive-only route tests
+      - name: Run 41 offline checks and targeted route and owner tests
         if: "!cancelled() && steps.deps.outcome == 'success'"
         run: |
           node --test agenty-*.mjs
           for name in config webhook; do
             cat "$RUNNER_TEMP/receipt-tests/tests/$name.assertions" >> "src/app/api/whatsapp/$name/route.test.ts"
           done
-          npm test -- src/app/api/whatsapp/config/route.test.ts src/app/api/whatsapp/webhook/route.test.ts -t 'Agenty receive-only'
+          npm test -- src/app/api/whatsapp/config/route.test.ts src/app/api/whatsapp/webhook/route.test.ts owner.test.tsx -t 'Agenty receive-only'
       - run: npm run typecheck
         if: "!cancelled() && steps.deps.outcome == 'success'"
       - run: npm run build
         if: "!cancelled() && steps.deps.outcome == 'success'"
+      - name: Inspect rendered owner test control with all network requests blocked
+        run: |
+          npm install --prefix /tmp/browser playwright-core@1.56.1 --no-audit --no-fund --ignore-scripts
+          node <<'JS'
+          const fs=require('node:fs');
+          const {chromium}=require('/tmp/browser/node_modules/playwright-core');
+          (async()=>{
+            const html=fs.readFileSync(process.env.RUNNER_TEMP+'/agenty-owner.html','utf8');
+            const css=fs.globSync('.next/static/**/*.css').map(f=>fs.readFileSync(f,'utf8')).join(' ');
+            if(!css) throw Error('No application styles found');
+            const browser=await chromium.launch({channel:'chrome'});
+            try {
+              const page=await browser.newPage();
+              await page.route('**/*',r=>r.abort());
+              await page.setContent('<style>'+css+'</style>'+html);
+              for(const width of [390,1280]) {
+                await page.setViewportSize({width,height:800});
+                const checks=await page.locator('button').evaluateAll(els=>els.map(el=>[el.innerText,el.querySelectorAll('svg,img,i').length,getComputedStyle(el,'::before').content,getComputedStyle(el,'::after').content,el.getBoundingClientRect().height,document.documentElement.scrollWidth<=innerWidth]));
+                console.log(width,checks);
+                if(checks.length!==1 || checks[0][0]!=='Run one test'|| checks[0][1] || checks[0][2]!=='none'||checks[0][3]!=='none'||checks[0][4]<44||!checks[0][5])throw Error('Check the rendered owner action');
+              }
+            }finally{await browser.close()}
+          })();
+          JS
