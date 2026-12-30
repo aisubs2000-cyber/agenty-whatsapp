@@ -1,0 +1,61 @@
+name: Agenty isolated checks
+on:
+  push:
+    branches: [agenty-staging]
+    paths: ['.github/workflows/agenty-test.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: https://ci.example.supabase.co
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-dummy-anon-key
+      META_APP_SECRET: ci-dummy-meta-secret
+      ENCRYPTION_KEY: '0000000000000000000000000000000000000000000000000000000000000000'
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify and apply staging files
+        run: |
+          echo 'f53e31967b642339db1dd4ee3b5a83cdb95fe1b0cd52164b7a89825cd0d10d88  agenty-staging.tar.gz' | sha256sum -c -
+          tar xzf agenty-staging.tar.gz
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        id: deps
+      - run: node agenty-check.mjs
+      - run: npm run typecheck
+        if: "!cancelled() && steps.deps.outcome == 'success'"
+      - run: npm test
+        if: "!cancelled() && steps.deps.outcome == 'success'"
+      - run: npm run build
+        id: build
+        if: "!cancelled() && steps.deps.outcome == 'success'"
+      - name: Inspect rendered login actions
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        run: |
+          npm install --prefix /tmp/browser playwright-core@1.56.1 --no-audit --no-fund --ignore-scripts
+          node_modules/.bin/next start -H 127.0.0.1 &
+          trap 'kill $!' EXIT
+          curl -fsSL --retry 8 --retry-connrefused http://127.0.0.1:3000/login >/dev/null
+          node <<'JS'
+          const {chromium}=require('/tmp/browser/node_modules/playwright-core');
+          (async()=>{
+            const browser=await chromium.launch({channel:'chrome'});
+            try {
+              const page=await browser.newPage();
+              await page.route('**/*',r=>new URL(r.request().url()).hostname==='127.0.0.1'?r.continue():r.abort());
+              await page.goto('http://127.0.0.1:3000/login',{waitUntil:'networkidle'});
+              await page.locator('input[type=email]').first().waitFor({timeout:8000});
+              const controls=await page.locator('button:visible,a:visible').evaluateAll(els=>els.map(e=>[e.innerText,[...e.querySelectorAll('svg')].map(s=>s.getAttribute('class')), ...['::before','::after'].map(p=>getComputedStyle(e,p).content)]));
+              console.log(controls);
+              if(!controls.length || /arrow|chevron|→|➜|›/i.test(JSON.stringify(controls))) throw Error('Inspect CTA icons');
+            } finally {await browser.close()}
+          })();
+          JS
