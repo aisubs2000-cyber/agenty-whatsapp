@@ -10,6 +10,8 @@ create table agenty_bridge.routes(
  tenant uuid primary key references public.accounts(id),
  source text not null, waba text not null, phone text unique not null,
  ingest boolean not null default false, drafts boolean not null default false, dispatch boolean not null default false,
+ -- No inferred cutoff from ingestion, history, account quality, or route creation.
+ verified_after timestamptz check(isfinite(verified_after)), cutoff_evidence text,
  unique(source,waba,phone));
 create function agenty_bridge.guard_route() returns trigger language plpgsql set search_path='' as $$
 begin
@@ -62,7 +64,7 @@ begin
  insert into agenty_bridge.controls(tenant,thread,peer) values(r.tenant,t,peer_number) on conflict(thread) do nothing;
  select * into strict ctrl from agenty_bridge.controls where tenant=r.tenant and thread=t and peer=peer_number for update;
  -- Do not substitute local receipt/queue time or a provider status timestamp.
- if sender='customer' and (e->>'customerAt')::timestamptz<=clock_timestamp() then
+ if sender='customer' and length(trim(r.cutoff_evidence))>0 and (e->>'customerAt')::timestamptz>r.verified_after and (e->>'customerAt')::timestamptz<=clock_timestamp() then
   verified_time:=(e->>'customerAt')::timestamptz;
   update agenty_bridge.controls set last_customer_at=greatest(last_customer_at,verified_time)
    where thread=t;
@@ -142,6 +144,11 @@ begin
  for share of g,c,ct,m;
  if not found then
  update agenty_bridge.outbox set state='suppressed' where id=j.id;return null;
+ end if;
+ if r.verified_after is null or coalesce(length(trim(r.cutoff_evidence)),0)=0 or j.customer_at is null
+    or j.customer_at<=r.verified_after or expires-interval '24 hours'<=r.verified_after then
+  update agenty_bridge.outbox set state='window_unknown',updated_at=clock_timestamp() where id=j.id;
+  return null;
  end if;
  if expires is null or clock_timestamp()>=expires then
   update agenty_bridge.outbox set state='window_expired',updated_at=clock_timestamp() where id=j.id;

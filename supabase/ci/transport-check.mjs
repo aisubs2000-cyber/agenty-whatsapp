@@ -71,6 +71,7 @@ const opts = (r, now = t) => ({
     waba: r.waba,
     destination: r.phone,
     signing: fixture,
+    onboardedAtMs: 1,
   }, () => now * 1000),
   inbox: store,
   status: store,
@@ -131,7 +132,7 @@ const inbound = event(A, "first");
 assert.equal((await callback()(sign(inbound))).status, 503);
 assert.equal((await callback(opts(A))(sign(inbound))).status, 503);
 assert.equal((await callback(opts(B))(sign(inbound))).status, 403);
-sql("update agenty_bridge.routes set ingest=true,drafts=true");
+sql("update agenty_bridge.routes set ingest=true,drafts=true,verified_after=to_timestamp(0.001),cutoff_evidence='synthetic only'");
 assert.equal((await callback(opts(A, t + 7200))(sign(inbound, t))).status, 401);
 assert.equal(sql("select count(*) from public.messages"), "0");
 await Promise.all(Array.from({ length: 6 }, () => recv(A, inbound, t + 7200)));
