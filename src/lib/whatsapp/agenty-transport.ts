@@ -118,6 +118,10 @@ export interface OpenAIAdapter {
     } | { kind: "handoff" }
   >;
 }
+export const noEvidence =
+  "I can’t verify a reservation. A team member can help you request a free 30-minute consultation.";
+export const lookupUnavailable =
+  "I can’t access the calendar. A team member can help you check availability for a free 30-minute consultation.";
 export interface CalendarAdapter {
   // Read-only lookup. No automatic creation on a retry or on an AI assertion.
   lookup(
@@ -220,8 +224,9 @@ export async function runOne(w: Worker, phase: "draft" | "dispatch") {
         reservation = result.reservationId;
         response = "Your reservation is confirmed for " +
           new Date(result.start).toISOString() + ".";
-      } else {response =
-          "I can’t verify a reservation yet. A team member can help with your free 30-minute consultation.";}
+      } else {response = !result || result.state === "unavailable"
+          ? lookupUnavailable
+          : noEvidence;}
     } else {
       // No free-form AI output reaches a sender. Only the calendar can supply confirmation.
       const approved = publicAnswer(answer.topic);

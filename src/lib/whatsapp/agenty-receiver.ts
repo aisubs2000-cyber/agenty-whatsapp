@@ -60,7 +60,12 @@ export type VerifiedStatus = {
   outcome: string;
   providerAt?: string;
 };
-export type Provider = { waba: string; destination: string; signing: string };
+export type Provider = {
+  waba: string;
+  destination: string;
+  signing: string;
+  requireStatusBinding?: boolean;
+};
 const encode = new TextEncoder();
 function code(status: number) {
   return new Response(null, {
@@ -135,6 +140,8 @@ export async function ycloud(
         (m.wamid !== undefined && !valid(m.wamid))
       ) return code(400);
       if (
+        (cfg.requireStatusBinding === true &&
+          (m.wabaId !== cfg.waba || m.from !== cfg.destination)) ||
         (m.wabaId !== undefined && m.wabaId !== cfg.waba) ||
         (m.from !== undefined && m.from !== cfg.destination)
       ) return code(403);
