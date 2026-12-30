@@ -19,15 +19,15 @@ end $$;
 create trigger route_identity before update on agenty_bridge.routes for each row execute function agenty_bridge.guard_route();
 create table agenty_bridge.controls(
  thread uuid primary key references public.conversations(id), tenant uuid not null references agenty_bridge.routes,
- peer text not null, permission boolean not null default false, proof text,
+ last_customer_at timestamptz, peer text not null, permission boolean not null default false, proof text,
  paused boolean not null default false, stopped boolean not null default false,
  unique(tenant,peer),unique(tenant,thread),
  check(not permission or (not stopped and not paused and length(trim(proof))>0 and proof is not null)));
 create table agenty_bridge.outbox(
  id uuid primary key default gen_random_uuid(), tenant uuid not null, thread uuid not null,
  seq bigint generated always as identity unique, delivery text not null, mid text not null,
- direction text not null check(direction in ('customer','agent')), inbound uuid not null references public.messages(id),
- state text not null check(state in ('held','queued','drafting','draft','sending','unknown','accepted','sent','delivered','read','failed','suppressed')),
+ direction text not null check(direction in ('customer','agent')), inbound uuid not null references public.messages(id),customer_at timestamptz,
+ state text not null check(state in ('held','queued','drafting','draft','sending','unknown','window_expired','window_unknown','accepted','sent','delivered','read','failed','suppressed')),
  attempt int not null default 0, next_at timestamptz not null default now(), lease uuid, deadline timestamptz,
  response text, remote_id text, reservation_id text, unique(tenant,delivery),unique(tenant,direction,mid),unique(tenant,remote_id),
  foreign key(tenant,thread) references agenty_bridge.controls(tenant,thread));
@@ -40,7 +40,7 @@ revoke all on all tables in schema agenty_bridge from public,anon,authenticated,
 create function agenty_bridge.receive(e jsonb) returns jsonb language plpgsql security definer set search_path='' as $$
 declare r agenty_bridge.routes%rowtype; ctrl agenty_bridge.controls%rowtype; u uuid; c uuid; t uuid; m uuid;
  k text:=e->>'kind'; sender text:=case when k='echo' then 'agent' else 'customer' end;
- peer_number text:=e->>'peer'; pause boolean; s text;
+ verified_time timestamptz; peer_number text:=e->>'peer'; pause boolean; s text;
 begin
  if k is null or k not in ('echo','customer','handoff','stop') or peer_number is null or peer_number !~ '^\+[1-9][0-9]{6,14}$'
  or peer_number=e->>'phone' or coalesce(length(e->>'body'),0) not between 1 and 4096
@@ -61,6 +61,12 @@ begin
  end if;
  insert into agenty_bridge.controls(tenant,thread,peer) values(r.tenant,t,peer_number) on conflict(thread) do nothing;
  select * into strict ctrl from agenty_bridge.controls where tenant=r.tenant and thread=t and peer=peer_number for update;
+ -- Do not substitute local receipt/queue time or a provider status timestamp.
+ if sender='customer' and (e->>'customerAt')::timestamptz<=clock_timestamp() then
+  verified_time:=(e->>'customerAt')::timestamptz;
+  update agenty_bridge.controls set last_customer_at=greatest(last_customer_at,verified_time)
+   where thread=t;
+ end if;
  pause:=k<>'customer' or ctrl.paused or ctrl.stopped;
  if pause then
  update agenty_bridge.controls set paused=true,stopped=stopped or k='stop',permission=false where thread=t;
@@ -71,9 +77,10 @@ begin
  update public.conversations set last_message_text=e->>'body',last_message_at=clock_timestamp(),
  unread_count=coalesce(unread_count,0)+case when sender='customer' then 1 else 0 end,
  status=case when pause then 'pending' else status end where id=t and account_id=r.tenant;
- s:=case when pause then 'suppressed' when ctrl.permission and r.drafts then 'queued' else 'held' end;
- insert into agenty_bridge.outbox(tenant,thread,delivery,mid,direction,inbound,state)
- values(r.tenant,t,e->>'delivery',e->>'mid',sender,m,s);
+ s:=case when pause then 'suppressed' when verified_time is null then 'window_unknown'
+    when verified_time<=clock_timestamp()-interval '24 hours' then 'window_expired' when ctrl.permission and r.drafts then 'queued' else 'held' end;
+ insert into agenty_bridge.outbox(tenant,thread,delivery,mid,direction,inbound,state,customer_at)
+ values(r.tenant,t,e->>'delivery',e->>'mid',sender,m,s,verified_time);
  return to_jsonb(s);
 end $$;
 
@@ -109,7 +116,7 @@ alter table agenty_bridge.status_events enable row level security;
 revoke all on agenty_bridge.status_events from public,anon,authenticated,service_role;
 -- One lease per thread. Never reclaim a send whose outcome might be unknown.
 create function agenty_bridge.take(x jsonb) returns jsonb language plpgsql security definer set search_path='' as $$
-declare r agenty_bridge.routes%rowtype; j agenty_bridge.outbox%rowtype; dest text; input text;
+declare r agenty_bridge.routes%rowtype; j agenty_bridge.outbox%rowtype; dest text; input text; expires timestamptz;
  sending boolean:=x->>'phase'='dispatch';
 begin
  if coalesce(x->>'phase','') not in ('draft','dispatch') then raise exception 'bad phase'; end if;
@@ -125,21 +132,25 @@ begin
     and prev.state in ('queued','drafting','draft','sending','unknown'))
  order by o.seq limit 1 for update skip locked;
  if not found then return null; end if;
- select g.peer,m.content_text into dest,input from agenty_bridge.controls g
+ select g.peer,m.content_text,g.last_customer_at+interval '24 hours' into dest,input,expires from agenty_bridge.controls g
  join public.conversations c on c.id=g.thread and c.account_id=g.tenant
  join public.contacts ct on ct.id=c.contact_id and ct.account_id=c.account_id
  join public.messages m on m.id=j.inbound and m.conversation_id=c.id
  where g.thread=j.thread and g.tenant=r.tenant and g.permission and not g.paused and not g.stopped
  and c.status='open' and c.assigned_agent_id is null and c.ai_autoreply_disabled
  and ct.phone_normalized=substr(g.peer,2) and m.sender_type='customer'
- and m.created_at>clock_timestamp()-interval '23 hours' for share of g,c,ct,m;
+ for share of g,c,ct,m;
  if not found then
  update agenty_bridge.outbox set state='suppressed' where id=j.id;return null;
+ end if;
+ if expires is null or clock_timestamp()>=expires then
+  update agenty_bridge.outbox set state='window_expired',updated_at=clock_timestamp() where id=j.id;
+  return null;
  end if;
  update agenty_bridge.outbox set state=case when sending then 'sending' else 'drafting' end,
  lease=gen_random_uuid(),attempt=attempt+1,deadline=clock_timestamp()+interval '90 seconds',updated_at=clock_timestamp()
  where id=j.id returning * into j;
- return jsonb_build_object('id',j.id,'tenant',j.tenant,'thread',j.thread,'lease',j.lease,'peer',dest,
+ return jsonb_build_object('expires',floor(extract(epoch from expires)*1000),'id',j.id,'tenant',j.tenant,'thread',j.thread,'lease',j.lease,'peer',dest,
  'input',case when not sending then input end,'response',j.response,'reservation',j.reservation_id);
 end $$;
 create function agenty_bridge.finish(x jsonb) returns jsonb language plpgsql security definer set search_path='' as $$
@@ -168,7 +179,7 @@ begin
    update agenty_bridge.outbox set state=s,lease=null,remote_id=x->>'remote',wamid=x->>'wamid',
     accepted_at=clock_timestamp(),updated_at=clock_timestamp() where id=j.id;
   else
-   s:=case when s='rejected' then 'failed' else 'unknown' end;
+   s:=case when s='rejected' then 'failed' when s='window_expired' then 'window_expired' else 'unknown' end;
    update agenty_bridge.outbox set state=s,lease=null,updated_at=clock_timestamp() where id=j.id;
   end if;
  end if;

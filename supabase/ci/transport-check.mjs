@@ -1,3 +1,4 @@
+import { serviceOpen } from "../../src/lib/whatsapp/agenty-transport.ts";
 import { execFile, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { createHmac } from "node:crypto";
@@ -94,6 +95,7 @@ function event(r, id, body = "What does Agenty do?", to = peer, echo = false) {
     [echo ? "whatsappMessage" : "whatsappInboundMessage"]: {
       id,
       wabaId: r.waba,
+      sendTime: new Date(Date.now() - 1500).toISOString(),
       from: echo ? r.phone : to,
       to: echo ? to : r.phone,
       type: "text",
@@ -336,4 +338,115 @@ assert.equal(
 );
 console.log(
   "PASS pending vs confirmed reservation, crash after claim, sticky STOP, echo and staff takeover cancel drafts, status scope",
+);
+
+// Synthetic clock evidence. Only authenticated inbound sendTime can establish eligibility.
+const day = 86_400_000;
+const iso = (ms) => new Date(ms).toISOString();
+const timed = async (number, id, when) => {
+  const e = event(A, id, "What does Agenty do?", number);
+  e.whatsappInboundMessage.sendTime = when;
+  e.createTime = iso(Date.now());
+  await recv(A, e);
+};
+const last = (number) =>
+  sql(
+    "select coalesce(floor(extract(epoch from last_customer_at)*1000)::bigint::text,'none') from agenty_bridge.controls where thread='" +
+      thread(A, number) + "'",
+  );
+const noTime = "+12025550138";
+await timed(noTime, "missing", undefined);
+assert.equal(last(noTime), "none");
+control(a, thread(A, noTime), "consent");
+for (
+  const [id, when] of [
+    ["malformed", "not-a-date"],
+    ["invalid-date", "2026-02-30T10:00:00Z"],
+    ["no-zone", "2026-12-01T10:00:00"],
+    ["future", iso(Date.now() + 3600000)],
+    ["missing-again", undefined],
+  ]
+) {
+  await timed(noTime, id, when);
+  assert.equal(status(id), "window_unknown");
+  assert.equal(last(noTime), "none");
+}
+await timed(noTime, "delayed", iso(Date.now() - day - 60000));
+assert.equal(status("delayed"), "window_expired");
+assert.equal(await draft(), "idle");
+assert.equal(await send(), "idle");
+assert.equal(calls, 2);
+const cutoff = Date.now() + 5000, number = "+12025550139";
+assert.equal(serviceOpen(cutoff, cutoff - 1), true);
+assert.equal(serviceOpen(cutoff, cutoff), false);
+assert.equal(serviceOpen(cutoff, cutoff + 1), false);
+assert.equal(serviceOpen(NaN, cutoff), false);
+await timed(number, "before", iso(cutoff - day - 1000));
+control(a, thread(A, number), "consent");
+await timed(number, "boundary", iso(cutoff - day));
+assert.equal(await draft(), "draft");
+assert.equal(status("boundary"), "draft");
+assert.equal(last(number), String(cutoff - day));
+await timed(number, "unordered", iso(cutoff - day - 900000));
+assert.equal(last(number), String(cutoff - day));
+await timed(number, "missing-on-open", undefined);
+assert.equal(status("missing-on-open"), "window_unknown");
+// Only inert local rows and a mock outgoing status. No template transport exists.
+sql(
+  "insert into public.messages(conversation_id,sender_type,content_type,content_text) values ('" +
+    thread(A, number) + "','agent','text','fixture outgoing'),('" +
+    thread(A, number) + "','agent','template','inert fixture')",
+);
+const pricing = update(
+  "outbound-status",
+  "outgoing-fake",
+  "sent",
+  "unmatched",
+  "wamid.out",
+);
+pricing.whatsappMessage.pricing = { billable: false };
+pricing.whatsappMessage.type = "template";
+await recv(A, pricing);
+assert.equal(last(number), String(cutoff - day));
+await new Promise((resolve) =>
+  setTimeout(resolve, Math.max(0, cutoff - Date.now() + 40))
+);
+assert.equal(await send(), "idle");
+assert.equal(status("boundary"), "window_expired");
+assert.equal(calls, 2);
+await recv(A, pricing);
+assert.equal(await send(), "idle");
+assert.equal(calls, 2);
+await timed(number, "fresh-user", iso(Date.now() - 1000));
+assert.equal(await draft(), "draft");
+assert.equal(await send(), "accepted");
+assert.equal(calls, 3);
+assert.equal(status("boundary"), "window_expired");
+// The database claim can also arrive after the deadline. Simulate a delayed claim response.
+const edge = "+12025550140", end = Date.now() + 3000;
+await timed(edge, "edge-init", iso(end - day - 1000));
+control(a, thread(A, edge), "consent");
+await timed(edge, "edge-case", iso(end - day));
+assert.equal(await draft(), "draft");
+const slow = async (op, x) => {
+  const result = await store(op, x);
+  if (op === "take") {
+    assert.equal(result.expires, end);
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.max(0, end - Date.now() + 40))
+    );
+  }
+  return result;
+};
+assert.equal(
+  await runOne({ ...worker, storage: slow }, "dispatch"),
+  "window_expired",
+);
+assert.equal(calls, 3);
+assert.equal(status("edge-case"), "window_expired");
+console.log(
+  "PASS missing, malformed, future, delayed and out-of-order signed timestamps. No local fallback. Exact boundary closed.",
+);
+console.log(
+  "PASS queued expiry and delayed claim, outgoing and template rows and pricing ignored, zero expired submissions, fresh customer event only.",
 );
