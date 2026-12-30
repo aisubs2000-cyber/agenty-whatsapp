@@ -79,7 +79,12 @@ export function callback(
     }
   };
 }
+export function serviceOpen(expires: number, now: number) {
+  return Number.isSafeInteger(expires) && Number.isSafeInteger(now) &&
+    now < expires;
+}
 type Task = {
+  expires: number;
   id: string;
   tenant: string;
   thread: string;
@@ -111,7 +116,12 @@ export interface CalendarAdapter {
 }
 export interface DeliveryAdapter {
   binding: Binding;
-  send(input: { to: string; externalId: string; text: string }): Promise<
+  send(input: {
+    expires: number;
+    to: string;
+    externalId: string;
+    text: string;
+  }): Promise<
     { outcome: "accepted"; remote: string; wamid?: string } | {
       outcome: "rejected" | "unknown";
     }
@@ -160,10 +170,13 @@ export async function runOne(w: Worker, phase: "draft" | "dispatch") {
     });
   if (phase === "dispatch") {
     // take() commits the sending state before I/O. Never retry a thrown or ambiguous submission.
+    // A slow claim can return after eligibility expires. Never fall back to a template.
+    if (!serviceOpen(task.expires, Date.now())) return finish("window_expired");
     let result;
     try {
       result = await w.delivery!.send({
         to: task.peer,
+        expires: task.expires,
         externalId: task.id,
         text: task.response,
       });

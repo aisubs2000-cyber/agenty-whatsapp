@@ -9,6 +9,7 @@ export type VerifiedInbound = {
   mid: string;
   kind: "customer" | "handoff" | "stop" | "echo";
   body: string;
+  customerAt?: string;
 };
 function classify(raw: string): VerifiedInbound["kind"] {
   const s = raw.normalize("NFKC").replace(/[\u064b-\u065f\u0640]/g, "")
@@ -184,6 +185,21 @@ export async function ycloud(
     if (text !== null && (text.length > 4096 || text.includes("\x00"))) {
       return code(400);
     }
+    // Only a verified inbound message time can refresh the service window.
+    // Exclude status updates, echoes, delivery time and signature time.
+    const stampISO = m.sendTime;
+    const validTime = typeof stampISO === "string" && stampISO.length <= 40 &&
+      !stampISO.startsWith("0000-") && !stampISO.endsWith("-00:00") &&
+      /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/
+        .test(stampISO) &&
+      Number.isFinite(Date.parse(stampISO)) &&
+      new Date(stampISO.slice(0, 10) + "T00:00:00Z").toISOString().slice(
+          0,
+          10,
+        ) === stampISO.slice(0, 10);
+    const customerAt = !echo && validTime
+      ? new Date(stampISO).toISOString()
+      : undefined;
     const kind = echo ? "echo" : text === null ? "handoff" : classify(text);
     return code(
       await save({
@@ -194,6 +210,7 @@ export async function ycloud(
           delivery: e.id,
           mid: m.id,
           kind,
+          customerAt,
           body: text ?? "[Unsupported content. Staff review required.]",
         })
         ? 200
