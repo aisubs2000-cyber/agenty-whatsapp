@@ -1,0 +1,92 @@
+name: Agenty offline browser verification
+on:
+  push:
+    branches: [agenty-staging]
+    paths: ['.github/workflows/agenty-browser.yml']
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify standalone preview and install isolated test dependency
+        run: |
+          echo '539c5b0d10b0a0c81a9e81a5baa6d6747d6470d721172aa8bfd1359da60ea08c  Agenty-WhatsApp-Demo.html' | sha256sum -c -
+          npm install --prefix /tmp/browser playwright-core@1.56.1 --no-audit --no-fund --ignore-scripts
+      - name: Test synthetic inbox at desktop and mobile widths
+        run: |
+          node <<'JS'
+          const {chromium}=require('/tmp/browser/node_modules/playwright-core');
+          const fs=require('node:fs'),assert=require('node:assert/strict');
+          const html=fs.readFileSync('Agenty-WhatsApp-Demo.html');
+          const server=require('node:http').createServer((req,res)=>{
+            if(req.url!=='/'){res.writeHead(404).end();return}
+            res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end(html)
+          });
+          (async()=>{
+            await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+            const origin='http://127.0.0.1:'+server.address().port+'/';
+            const browser=await chromium.launch({channel:'chrome'});
+            try{
+              for(const width of [1280,390]){
+                const page=await browser.newPage({viewport:{width,height:width===390?844:900}});
+                page.setDefaultTimeout(5000);
+                const bad=[];
+                page.on('pageerror',e=>{console.log(e.message.slice(0,120));bad.push('error')});
+                await page.route('**/*',route=>{if(route.request().url()===origin)return route.continue();bad.push('external');return route.abort()});
+                await page.goto(origin);
+                const txt=id=>page.locator('#'+id).innerText();
+                const go=async(label,n)=>{
+                  await page.getByRole('button',{name:label,exact:true}).click();
+                  await page.waitForFunction(n=>document.querySelector('#log').textContent.startsWith(n+' signed events'),n);
+                  const fit=await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth && [...document.querySelectorAll('button')].every(b=>!b.querySelector('svg,img')&&getComputedStyle(b,'::before').content==='none'&&getComputedStyle(b,'::after').content==='none'&&b.getBoundingClientRect().height>=44));
+                  assert.ok(fit,'CTA size, icons or overflow');
+                };
+                const snap=stage=>page.screenshot({fullPage:true,path:'demo-'+width+'-'+stage+'.png'});
+                await go('Ask about WhatsApp AI',1);
+                assert.match(await txt('thread'),/WhatsApp AI\. Answer/);
+                await page.locator('#retry').click();
+                await page.getByText('Duplicate ignored · no new draft').waitFor();
+                assert.equal(await txt('log'),'1 signed events · 1 drafts');
+                await go('Ask about the consultation',2);
+                assert.match(await txt('thread'),/free and lasts 30 minutes/);
+                await go('Request a time',3);
+                assert.equal(await txt('booking'),'Awaiting confirmation');
+                await go('Confirm 10:00 am',4);
+                assert.equal(await txt('booking'),'Confirmed · simulation');
+                await snap('booking');
+                await go('Request a person',5);
+                assert.equal(await txt('mode'),'Staff in control');
+                await go('Simulate staff reply',6);
+                assert.equal(await page.locator('.agent').count(),1);
+                await go('Simulate STOP',7);
+                await go('Check suppression',8);
+                assert.equal(await txt('mode'),'Opted out');
+                assert.equal(await txt('log'),'8 signed events · 4 drafts');
+                const before=await txt('thread');
+                await page.reload();
+                assert.equal(await txt('thread'),before);
+                assert.equal(await txt('mode'),'Opted out');
+                assert.equal(await txt('booking'),'Confirmed · simulation');
+                await snap('reload');
+                await page.locator('#reset').click();
+                assert.equal(await txt('booking'),'No reservation');
+                assert.deepEqual(bad,[]);
+                console.log('Browser passed',width,'question, replay, offer, confirmation, staff echo, STOP, suppression, reload, reset, no external traffic');
+                await page.close();
+              }
+            } finally {await browser.close()}
+          })().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>server.close());
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-preview
+          path: demo-*.png
+          retention-days: 1
