@@ -34,6 +34,8 @@ jobs:
           printf '\n[auth.email]\nenable_confirmations = false\n[auth.rate_limit]\nemail_sent = 100\nsign_in_sign_ups = 120\n' >> supabase/config.toml
           supabase start -x studio,edge-runtime,logflare,vector,supavisor,imgproxy,inbucket,postgres-meta > /dev/null
           docker exec -i "$LAB_CONTAINER" psql -U postgres -X -v ON_ERROR_STOP=1 < supabase/ci/agenty-lab.sql
+          # PostgreSQL 17 does not give the role creator SET membership by default here.
+          docker exec "$LAB_CONTAINER" psql -U postgres -X -v ON_ERROR_STOP=1 -c 'grant agenty_fixture_worker to postgres with inherit false, set true'
       - name: Build checked-in Next.js and test the native authenticated inbox
         run: |
           set -euo pipefail
