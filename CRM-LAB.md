@@ -1,0 +1,11 @@
+# Isolated Agenty CRM integration
+
+No archive extraction. The native Next inbox in src/app/(dashboard)/inbox includes a fixture panel. Both environment switches must equal isolated and the backend only accepts the runner loopback API. The normal session and account role checks apply. Server actions use the authenticated user client. No service-role credentials, real providers, messages or calendar writes are used. This branch is for isolated tests only. It still contains upstream CRM functionality and must never point at production.
+
+Apply supabase/ci/agenty-lab.sql only after the upstream migrations on an empty, disposable Supabase stack. The workflow .github/workflows/agenty-crm-lab.yml documents the exact build and test steps. The two excluded TS files at the repository root are loose Deno fixtures for the earlier verification. They have a separate runtime. No CRM source is excluded.
+
+The test signs into the app with synthetic local-only accounts. It enables a private row per test account, then separately enables the worker. The panel lives at /inbox and opens the native thread. A command is the stable mock event ID within one scripted scenario per tenant. Only the mock worker can execute a tick. A disabled lane accepts nothing. A disabled worker leaves queued work durable. Each tick claims one eligible tenant and its oldest queued event. Draft, calendar state and completion commit together. Failed work retries with increasing delay and moves to dead after three attempts. Run fresh scenarios in a fresh stack. No historical chat import or real provider subscriptions.
+
+Do not deploy this SQL to the linked project. Before any further environment, review real account memberships, provider ingress, consent, idempotency keys, retention and external side effects. A durable outgoing queue and reconciliation are required for external calls. The built-in simulation has no transport. Simulated messages are labelled in the CRM and only make sense in a disposable account. A real booking needs a calendar reservation ID and verified confirmation.
+
+To stop, disable both switches, set enabled and worker_enabled to false on all test lanes, stop the runner, restore the prior app revision, then destroy only the disposable stack. Do not delete any linked project or WhatsApp account. There is no production rollback step in this test.
