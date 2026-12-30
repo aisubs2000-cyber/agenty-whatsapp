@@ -25,12 +25,12 @@ jobs:
       - name: Verify both reviewed archives
         run: |
           echo 'f53e31967b642339db1dd4ee3b5a83cdb95fe1b0cd52164b7a89825cd0d10d88  agenty-staging.tar.gz' | sha256sum -c -
-          echo '66f3dd1b4dd13b62b9784573ad1486400bff884932352c9dd32b7811ef3c6a0b  agenty-receive-only.tar.gz' | sha256sum -c -
+          echo '1893033b37f00d05c9b9b341a63764b5da349a8a494ce9a8e3c775e9bf81243e  agenty-host-review.tar.gz' | sha256sum -c -
           tar xzf agenty-staging.tar.gz
-          tar xzf agenty-receive-only.tar.gz
+          tar xzf agenty-host-review.tar.gz
           mv staging "$RUNNER_TEMP/receipt-tests"
           cmp src/lib/ai/agenty.ts "$RUNNER_TEMP/receipt-tests/supabase/functions/agenty-inbound/booking.ts"
-      - name: Verify temporary PostgreSQL permissions and deduplication
+      - name: Check one-use owner claims, duplicate delivery and RLS
         id: pg
         run: bash "$RUNNER_TEMP/receipt-tests/tests/db.sh"
       - name: Install dependencies without lifecycle scripts
