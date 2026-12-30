@@ -1,0 +1,17 @@
+name: Agenty isolated transport checks
+on:
+  push:
+    branches: [agenty-staging]
+    paths: ['.github/workflows/agenty-transport.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify signed ingest, CRM tables, worker and reconciliation
+        run: bash supabase/ci/agenty-transport-check.sh
