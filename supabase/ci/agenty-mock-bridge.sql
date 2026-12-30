@@ -90,8 +90,8 @@ https://github.com/aisubs2000-cyber/agenty-website/blob/main/site/services/custo
 https://github.com/aisubs2000-cyber/agenty-website/blob/main/site/services/aeo.html'
  when 'later' then 'Agenty runs hands-on workshops and builds practical guides around recurring tasks. Which team would you like to train?
 https://github.com/aisubs2000-cyber/agenty-website/blob/main/site/services/ai-enablement.html'
- when 'book' then coalesce('Your reservation is confirmed for '||stamp||'.','I can’t verify a reservation yet. A team member can help with your free 30-minute consultation.')
- when 'confirm' then coalesce('Your reservation is confirmed for '||stamp||'.','I can’t verify a reservation yet. A team member can help with your free 30-minute consultation.')
+ when 'book' then coalesce('Your reservation is confirmed for '||stamp||'.','I can’t verify a reservation. A team member can help you request a free 30-minute consultation.')
+ when 'confirm' then coalesce('Your reservation is confirmed for '||stamp||'.','I can’t verify a reservation. A team member can help you request a free 30-minute consultation.')
  end;
  if expected is null or payload->>'response' is distinct from expected or payload->>'reservation' is distinct from cal.reservation_id
  then raise insufficient_privilege;end if;
