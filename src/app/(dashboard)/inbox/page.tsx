@@ -16,6 +16,7 @@ import { MessageThread } from "@/components/inbox/message-thread";
 import { ContactSidebar } from "@/components/inbox/contact-sidebar";
 import { NewConversationDialog } from "@/components/inbox/new-conversation-dialog";
 import { toast } from "sonner";
+import { SimulationPanel } from "./simulation-panel";
 import { WifiOff } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -621,6 +622,7 @@ function InboxPageInner() {
 
   return (
     <div className="-m-4 flex h-[calc(100vh-3.5rem)] flex-col overflow-hidden sm:-m-6">
+      {process.env.NEXT_PUBLIC_AGENTY_SIMULATION === "isolated" && <SimulationPanel />}
       {/* WhatsApp connection banner — in the flex column, not absolute,
           so it pushes the panels down instead of overlapping them. */}
       {whatsappConnected === false && (
