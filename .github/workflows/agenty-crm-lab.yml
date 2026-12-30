@@ -1,0 +1,55 @@
+name: Agenty isolated CRM lab
+on:
+  push:
+    branches: [agenty-staging]
+    paths: ['.github/workflows/agenty-crm-lab.yml']
+permissions:
+  contents: read
+jobs:
+  crm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+      AGENTY_SIMULATION: isolated
+      NEXT_PUBLIC_AGENTY_SIMULATION: isolated
+      NEXT_TELEMETRY_DISABLED: '1'
+      LAB_CONTAINER: supabase_db_wacrm
+      META_APP_SECRET: disabled-fixture
+      ENCRYPTION_KEY: '0000000000000000000000000000000000000000000000000000000000000000'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: supabase/setup-cli@v3
+        with:
+          version: 2.113.0
+      - name: Prepare disposable Supabase Auth, API, Realtime and PostgreSQL
+        run: |
+          set -euo pipefail
+          test ! -e supabase/.temp/project-ref
+          printf '\n[auth.email]\nenable_confirmations = false\n[auth.rate_limit]\nemail_sent = 100\nsign_in_sign_ups = 120\n' >> supabase/config.toml
+          supabase start -x studio,edge-runtime,logflare,vector,supavisor,imgproxy,inbucket,postgres-meta > /dev/null
+          docker exec -i "$LAB_CONTAINER" psql -U postgres -X -v ON_ERROR_STOP=1 < supabase/ci/agenty-lab.sql
+      - name: Build checked-in Next.js and test the native authenticated inbox
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm install --prefix /tmp/browser playwright-core@1.56.1 --no-audit --no-fund --ignore-scripts
+          export NEXT_PUBLIC_SUPABASE_ANON_KEY="$(supabase status -o json 2>/dev/null | jq -er .ANON_KEY)"
+          test -n "$NEXT_PUBLIC_SUPABASE_ANON_KEY"
+          npm run typecheck
+          npm run build
+          cp -r public .next/standalone/
+          cp -r .next/static .next/standalone/.next/
+          HOSTNAME=127.0.0.1 PORT=3000 node .next/standalone/server.js > "$RUNNER_TEMP/server.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          curl --retry 15 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:3000/login >/dev/null
+          node supabase/ci/crm-flow.cjs
+      - name: Destroy disposable stack
+        if: always()
+        run: supabase stop --no-backup >/dev/null
